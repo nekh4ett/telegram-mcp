@@ -33,6 +33,23 @@ except ValueError:
 assert messages.get_blocked_chat_ids() == {777000} and runtime.get_effective_allowed_chat_ids() is None
 runtime.log_and_format_error("get_messages", KeyError("x"))
 assert seen == [("get_messages", "KeyError")]
+assert not runtime._get_floodgate_enabled()
+
+class Forum:
+    id, forum = 5, True
+
+class Topics:
+    def __init__(self):
+        self.asked = 0
+
+    async def __call__(self, request):
+        self.asked += 1
+        return type("R", (), {"topics": [type("T", (), {"id": 7, "title": "news"})()]})()
+
+topics = Topics()
+for _ in range(2):
+    assert asyncio.run(messages.topic_titles(topics, Forum(), [7])) == {"7": "news"}
+assert topics.asked == 2 and messages._topic_titles == {}
 tools = asyncio.run(runtime.mcp.list_tools())
 assert len(tools) > 100
 print("ok")

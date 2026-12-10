@@ -1002,6 +1002,8 @@ _FLOOD_WAIT_REPLY_PREFIX = "Rate limit exceeded (FloodWait)"
 
 def _get_floodgate_enabled() -> bool:
     """Read TELEGRAM_FLOODGATE from environment (default: on; 0/false/no/off disables)."""
+    if EMBEDDED:  # the host paces its own clients
+        return False
     raw = os.getenv("TELEGRAM_FLOODGATE", "1").strip().lower()
     if raw in {"0", "false", "no", "off"}:
         return False

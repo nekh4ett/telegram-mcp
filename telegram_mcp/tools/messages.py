@@ -430,8 +430,9 @@ async def topic_titles(cl, entity, topic_ids) -> Dict[str, str]:
     """
     chat_id = get_marked_id(entity)
     ids = sorted(set(topic_ids))
-    cached = _topic_titles.setdefault(chat_id, {})
-    misses = _topic_misses.setdefault(chat_id, {})
+    # embedded: one host serves many accounts, so nothing one account read is kept for another
+    cached = {} if EMBEDDED else _topic_titles.setdefault(chat_id, {})
+    misses = {} if EMBEDDED else _topic_misses.setdefault(chat_id, {})
     now = time.monotonic()
     missing = [i for i in ids if i not in cached and misses.get(i, 0.0) <= now]
     if missing:
