@@ -16,12 +16,13 @@ if hasattr(sys.stderr, "reconfigure"):
     except Exception:
         pass
 from contextlib import contextmanager
+from dataclasses import dataclass
 from contextvars import ContextVar
 from difflib import SequenceMatcher
 from datetime import datetime, timezone
 from datetime import timedelta  # noqa: F401 - re-exported for tool modules
 from enum import Enum
-from typing import List, Dict, NamedTuple, Optional, Union, Any, Iterable, get_args
+from typing import List, Dict, NamedTuple, Optional, Union, Any, Iterable, Callable, get_args
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -177,8 +178,41 @@ def parse_schedule_date(
     return dt, None
 
 
+# Embedded mode (TELEGRAM_MCP_EMBEDDED=1): a host application imports the server and lends it a
+# connected client per call through set_embedding(). Nothing is read from the environment or
+# disk at import: no .env, no sessions, no log files, no alias file, no transcript cache.
+EMBEDDED = os.getenv("TELEGRAM_MCP_EMBEDDED", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+@dataclass(frozen=True)
+class Embedding:
+    """What an embedding host provides.
+
+    client_for(account): the client lent to the current call for that account label; it raises
+    to refuse. chat_policy(): (blocked chat IDs, allowed chat IDs or None) for the current call,
+    in marked form. on_error(function_name, error): every error before its reply text is made.
+    """
+
+    client_for: Callable[[Optional[str]], "TelegramClient"]
+    chat_policy: Optional[Callable[[], tuple[set, Optional[set]]]] = None
+    on_error: Optional[Callable[[str, BaseException], None]] = None
+
+
+_embedding: Optional[Embedding] = None
+
+
+def set_embedding(embedding: Optional[Embedding]) -> None:
+    """Install (or remove, with None) the embedding host's hooks. Only in embedded mode."""
+    global _embedding
+    if not EMBEDDED:
+        raise RuntimeError("set_embedding needs TELEGRAM_MCP_EMBEDDED=1 at import")
+    _embedding = embedding
+
+
 def _require_api_credentials() -> tuple[int, str]:
     """Fail with a readable config error instead of a raw TypeError from int(None)."""
+    if EMBEDDED:
+        return 0, ""
     api_id_raw = os.getenv("TELEGRAM_API_ID")
     api_hash = os.getenv("TELEGRAM_API_HASH")
     if not api_id_raw or not api_hash:
@@ -195,7 +229,8 @@ def _require_api_credentials() -> tuple[int, str]:
         sys.exit(1)
 
 
-load_dotenv()
+if not EMBEDDED:
+    load_dotenv()
 
 TELEGRAM_API_ID, TELEGRAM_API_HASH = _require_api_credentials()
 
@@ -909,11 +944,15 @@ def _discover_accounts() -> dict[str, TelegramClient]:
     return accounts
 
 
-clients: dict[str, TelegramClient] = _discover_accounts()
+clients: dict[str, TelegramClient] = {} if EMBEDDED else _discover_accounts()
 
 
 def get_client(account: str = None) -> TelegramClient:
     """Resolve account label to TelegramClient."""
+    if EMBEDDED:
+        if _embedding is None:
+            raise ValueError("No Telegram client is available here.")
+        return _embedding.client_for(account)
     if account is None:
         if len(clients) == 1:
             return next(iter(clients.values()))
@@ -1426,31 +1465,34 @@ package_dir = os.path.dirname(os.path.abspath(__file__))
 script_dir = PROJECT_ROOT
 log_file_path = os.path.join(script_dir, "mcp_errors.log")
 
-try:
-    file_handler = logging.FileHandler(log_file_path, mode="a", encoding="utf-8")  # Append mode
-    file_handler.setLevel(logging.ERROR)
+if EMBEDDED:
+    pass  # the host's logging configuration handles telegram_mcp records
+else:
+    try:
+        file_handler = logging.FileHandler(log_file_path, mode="a", encoding="utf-8")  # Append mode
+        file_handler.setLevel(logging.ERROR)
 
-    # Create formatters
-    # Console formatter remains in the old format
-    console_formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s - %(message)s")
-    console_handler.setFormatter(console_formatter)
+        # Create formatters
+        # Console formatter remains in the old format
+        console_formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s - %(message)s")
+        console_handler.setFormatter(console_formatter)
 
-    # File formatter is now JSON
-    json_formatter = JsonFormatter(
-        "%(asctime)s %(name)s %(levelname)s %(message)s",
-        datefmt="%Y-%m-%dT%H:%M:%S%z",
-    )
-    file_handler.setFormatter(json_formatter)
+        # File formatter is now JSON
+        json_formatter = JsonFormatter(
+            "%(asctime)s %(name)s %(levelname)s %(message)s",
+            datefmt="%Y-%m-%dT%H:%M:%S%z",
+        )
+        file_handler.setFormatter(json_formatter)
 
-    # Add handlers to logger
-    logger.addHandler(console_handler)
-    logger.addHandler(file_handler)
-    logger.info("Logging initialized")
-except Exception:
-    print("WARNING: Error setting up log file; using console logging only.", file=sys.stderr)
-    # Fallback to console-only logging
-    logger.addHandler(console_handler)
-    logger.error("Failed to set up log file handler; using console logging only.")
+        # Add handlers to logger
+        logger.addHandler(console_handler)
+        logger.addHandler(file_handler)
+        logger.info("Logging initialized")
+    except Exception:
+        print("WARNING: Error setting up log file; using console logging only.", file=sys.stderr)
+        # Fallback to console-only logging
+        logger.addHandler(console_handler)
+        logger.error("Failed to set up log file handler; using console logging only.")
 
 
 # File-path tool security configuration
@@ -1602,6 +1644,11 @@ ALLOWED_CHAT_IDS = _load_allowed_chat_ids(os.getenv("TELEGRAM_ALLOWED_CHAT_IDS")
 
 def get_effective_allowed_chat_ids() -> Optional[set[Union[int, str]]]:
     """Return the currently effective set of allowed chat IDs, or None if allowlist is disabled."""
+    if EMBEDDED:
+        if _embedding is None or _embedding.chat_policy is None:
+            return None
+        allowed = _embedding.chat_policy()[1]
+        return None if allowed is None else set(allowed)
     env_raw = os.getenv("TELEGRAM_ALLOWED_CHAT_IDS")
     if env_raw is not None:
         return _load_allowed_chat_ids(env_raw)
@@ -1699,6 +1746,10 @@ def get_allowed_topics(
 
 def get_blocked_chat_ids() -> set[Union[int, str]]:
     """Return the global blocklist in the same marked-ID format as the allowlist."""
+    if EMBEDDED:
+        if _embedding is None or _embedding.chat_policy is None:
+            return set()
+        return set(_embedding.chat_policy()[0])
     return _parse_allowed_chat_ids(os.getenv("TELEGRAM_BLOCKED_CHAT_IDS")) or set()
 
 
@@ -1923,6 +1974,8 @@ def log_and_format_error(
     Returns:
         A user-friendly error message with an error code.
     """
+    if EMBEDDED and _embedding is not None and _embedding.on_error is not None:
+        _embedding.on_error(function_name, error)
     # An ask-the-user instruction is normal control flow, not a failure: return it
     # verbatim and never log the user's nickname at ERROR level.
     if isinstance(error, AliasNeedsUser):
@@ -2536,6 +2589,8 @@ def load_aliases(strict: bool = False) -> Dict[str, Dict[str, Any]]:
     Legacy `{alias: id}` files upgrade on read. Never raises: this runs inside
     resolve_entity on every call, so a damaged file must not take chat tools down.
     """
+    if EMBEDDED:
+        return {}  # one file would be shared by everyone the host serves
     path = aliases_file_path()
     if not path.exists() and not os.getenv(_ALIASES_ENV):
         path = _LEGACY_ALIASES_FILE
@@ -2571,6 +2626,8 @@ def load_aliases(strict: bool = False) -> Dict[str, Dict[str, Any]]:
 
 def save_aliases(aliases: Dict[str, Any]) -> None:
     """Atomically persist aliases 0600 — the file maps nicknames to real people."""
+    if EMBEDDED:
+        raise ToolError("Contact aliases are not kept in embedded mode.")
     path = aliases_file_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():

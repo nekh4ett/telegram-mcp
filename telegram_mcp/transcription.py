@@ -348,6 +348,8 @@ def get_cached_transcript(
     display whatever exists (listings, backfill skip checks) pass None and get
     the default engine's row when there is one, any row otherwise.
     """
+    if os.getenv("TELEGRAM_MCP_EMBEDDED", "").strip().lower() in ("1", "true", "yes", "on"):
+        return None  # keyed by chat and message only: one cache would mix the host's accounts
     conn = _connect()
     try:
         if source is not None:
@@ -415,6 +417,8 @@ def save_transcript(
 def is_transcribable(msg) -> bool:
     """True for voice notes and video notes (video circles) - both go through
     the same engine path."""
+    if os.getenv("TELEGRAM_MCP_EMBEDDED", "").strip().lower() in ("1", "true", "yes", "on"):
+        return  # keyed by chat and message only: one cache would mix the host's accounts
     return getattr(msg, "voice", None) is not None or getattr(msg, "video_note", None) is not None
 
 
