@@ -1424,6 +1424,8 @@ async def ensure_connected(cl: TelegramClient = None):
     Accepts an explicit client; falls back to the default single-account
     client when called without one.
     """
+    if EMBEDDED:  # the host owns its clients' connections: never reconnected or probed from here
+        return
     if cl is None:
         cl = get_client()
 
@@ -3047,7 +3049,7 @@ async def _resolve_with_retries(
     except ValueError as error:
         last_error = error
 
-    if try_marked:
+    if try_marked and not EMBEDDED:  # the host resolves chats itself: no guessed variant of its id
         for candidate in _marked_id_candidates(identifier):
             try:
                 return await get(candidate)

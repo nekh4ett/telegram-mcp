@@ -35,6 +35,12 @@ runtime.log_and_format_error("get_messages", KeyError("x"))
 assert seen == [("get_messages", "KeyError")]
 assert not runtime._get_floodgate_enabled()
 
+class Dead:
+    def is_connected(self):
+        raise SystemExit("an embedded client was probed")
+
+asyncio.run(runtime.ensure_connected(Dead()))
+
 class Forum:
     id, forum = 5, True
 
